@@ -37,6 +37,10 @@ public:
     static juce::File userMelodyFolder();
 
     // --- libreria (inmutable tras el constructor) ---
+    // El parametro "melody" tiene SIEMPRE este rango, haya los .mid que haya en la carpeta del
+    // usuario: si dependiera del tamano de la libreria, el valor normalizado que guardan el host y
+    // la automatizacion apuntaria a otra pieza al anadir o quitar archivos.
+    static constexpr int kMaxMelodies = 400;
     int numMelodies() const { return (int) library.size(); }
     const mbox::Melody& melody (int i) const { return library[(size_t) juce::jlimit (0, numMelodies() - 1, i)]; }
 

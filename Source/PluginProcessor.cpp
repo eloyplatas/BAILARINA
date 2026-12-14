@@ -19,7 +19,7 @@ std::vector<mbox::Melody> BailarinaProcessor::loadLibrary()
     files.sort();
     for (const auto& f : files)
     {
-        if (lib.size() >= 400) break;
+        if ((int) lib.size() >= kMaxMelodies) break;
         juce::FileInputStream in (f);
         juce::MidiFile mf;
         if (! in.openedOk() || ! mf.readFrom (in) || mf.getTimeFormat() <= 0) continue;
@@ -91,8 +91,9 @@ APVTS::ParameterLayout BailarinaProcessor::createLayout (const std::vector<mbox:
 
     juce::StringArray names;
     for (auto& m : lib) names.add (u8 (m.title.c_str()));
-    l.add (std::make_unique<juce::AudioParameterInt> (juce::ParameterID { "melody", 1 }, u8 ("Melod\xc3\xad""a"), 0, juce::jmax (1, names.size() - 1), 0,
-        juce::AudioParameterIntAttributes().withStringFromValueFunction ([names] (int v, int) { return names[juce::jlimit (0, names.size() - 1, v)]; })));
+    // Rango fijo (kMaxMelodies): ver PluginProcessor.h. Los indices sin pieza tocan la ultima.
+    l.add (std::make_unique<juce::AudioParameterInt> (juce::ParameterID { "melody", 1 }, u8 ("Melod\xc3\xad""a"), 0, kMaxMelodies - 1, 0,
+        juce::AudioParameterIntAttributes().withStringFromValueFunction ([names] (int v, int) { return names.isEmpty() ? juce::String() : names[juce::jlimit (0, names.size() - 1, v)]; })));
     l.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "play", 1 }, "Sonar", false));
     l.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "spring", 1 }, "Cuerda real", false));
     l.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "radio", 1 }, "Radio aleatoria", false));
@@ -262,17 +263,43 @@ void BailarinaProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     for (int i = 0; i < 128; ++i) uiTooth[(size_t) i].store (engine.toothLevel (i), std::memory_order_relaxed);
 }
 
+// Ademas del indice, el estado guarda titulo y autor de la pieza. Al cargar se busca la pieza por
+// ellos, porque el indice de las melodias del usuario cambia si se anaden o quitan archivos.
 void BailarinaProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     auto state = apvts.copyState();
+    const int index = juce::jlimit (0, numMelodies() - 1, juce::roundToInt (pMelody->load()));
+    const auto& m = melody (index);
+    state.setProperty ("melodyTitle", u8 (m.title.c_str()), nullptr);
+    state.setProperty ("melodyComposer", u8 (m.composer.c_str()), nullptr);
     if (auto xml = state.createXml()) copyXmlToBinary (*xml, destData);
 }
 
 void BailarinaProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
-    if (auto xml = getXmlFromBinary (data, sizeInBytes))
-        if (xml->hasTagName (apvts.state.getType()))
-            apvts.replaceState (juce::ValueTree::fromXml (*xml));
+    auto xml = getXmlFromBinary (data, sizeInBytes);
+    if (xml == nullptr || ! xml->hasTagName (apvts.state.getType()))
+        return;
+
+    auto state = juce::ValueTree::fromXml (*xml);
+    const auto title = state.getProperty ("melodyTitle").toString();
+    if (title.isNotEmpty())
+    {
+        const auto composer = state.getProperty ("melodyComposer").toString();
+        int found = -1;
+        for (int i = 0; i < numMelodies() && found < 0; ++i)
+            if (u8 (library[(size_t) i].title.c_str()) == title && u8 (library[(size_t) i].composer.c_str()) == composer)
+                found = i;
+        for (int i = 0; i < numMelodies() && found < 0; ++i)   // la pieza cambio de autor: basta el titulo
+            if (u8 (library[(size_t) i].title.c_str()) == title)
+                found = i;
+        if (found >= 0)
+            if (auto param = state.getChildWithProperty ("id", "melody"); param.isValid())
+                param.setProperty ("value", found, nullptr);
+    }
+    state.removeProperty ("melodyTitle", nullptr);
+    state.removeProperty ("melodyComposer", nullptr);
+    apvts.replaceState (state);
 }
 
 juce::AudioProcessorEditor* BailarinaProcessor::createEditor() { return new BailarinaEditor (*this); }
